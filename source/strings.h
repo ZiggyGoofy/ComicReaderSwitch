@@ -58,6 +58,9 @@ typedef struct {
 
     // Écran "Touches" des réglages. Dans controls_lines : "#Titre" = en-tête
     // de section, "\f" = passer à la colonne suivante, sinon une ligne de texte.
+    const char *settings_double_label;
+    const char *settings_double_on;
+    const char *settings_double_off;
     const char *settings_controls_label;
     const char *settings_controls_hint;
     const char *controls_title;

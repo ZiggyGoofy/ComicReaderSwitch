@@ -130,6 +130,14 @@ static CountCacheEntry g_count_cache[FB_MAX_ENTRIES];
 
 // Recherche par titre (vide = pas de filtre) et filtre chaud (0 = désactivé).
 static char g_search_query[64] = "";
+
+// Doubles pages : une page plus large que haute est ajustée à l'écran à son
+// affichage, et pivotée de 90° en mode portrait pour occuper toute la longueur
+// de l'écran (on tourne alors la console, comme en paysage).
+static bool g_page_rotated = false;   // page courante pivotée de 90° (sens horaire)
+static bool g_view_portrait = false;  // mode portrait actif
+static bool g_double_auto = true;     // réglage : pivoter automatiquement
+static bool g_fit_pending = false;    // ajuster le zoom à la page avant le prochain rendu
 #define WARM_LEVELS 5
 static int g_warm_level = 0;
 static SDL_Texture *g_thumb_textures[FB_MAX_ENTRIES];
@@ -992,6 +1000,15 @@ static void load_current_page(SDL_Renderer *renderer, ComicArchive *ar, SDL_Text
     }
 
     *out_tex = decode_page_to_texture(renderer, data, size);
+
+    g_page_rotated = false;
+    if (*out_tex) {
+        int tw = 0, th = 0;
+        SDL_QueryTexture(*out_tex, NULL, NULL, &tw, &th);
+        bool wide = (th > 0 && (float)tw > (float)th * 1.1f);
+        g_page_rotated = wide && g_double_auto && g_view_portrait;
+        g_fit_pending = wide; // double page : on la montre en entier d'emblée
+    }
 }
 
 static StripSlot g_strip[STRIP_WINDOW];
@@ -1133,6 +1150,7 @@ static float min_zoom_for_texture(SDL_Texture *tex, int rw, int rh) {
     int tw, th;
     SDL_QueryTexture(tex, NULL, NULL, &tw, &th);
     if (tw <= 0 || th <= 0) return ZOOM_MIN;
+    if (g_page_rotated) { int t = tw; tw = th; th = t; } // dimensions à l'écran
 
     float cover_scale = (float)rh / th;
     float fit_scale = SDL_min((float)rw / tw, (float)rh / th);
@@ -1202,9 +1220,14 @@ static void render_reader(SDL_Renderer *renderer, SDL_Texture *tex, int page_ind
         int tex_w, tex_h;
         SDL_QueryTexture(tex, NULL, NULL, &tex_w, &tex_h);
 
-        float base_scale = (float)rh / tex_h;
-        int draw_w = (int)(tex_w * base_scale * zoom);
-        int draw_h = (int)(tex_h * base_scale * zoom);
+        // Dimensions de la page telle qu'elle apparaît à l'écran (échangées si
+        // la page est pivotée de 90°).
+        int eff_w = g_page_rotated ? tex_h : tex_w;
+        int eff_h = g_page_rotated ? tex_w : tex_h;
+
+        float base_scale = (float)rh / eff_h;
+        int draw_w = (int)(eff_w * base_scale * zoom);
+        int draw_h = (int)(eff_h * base_scale * zoom);
 
         float max_pan_x = (draw_w > rw) ? (draw_w - rw) / 2.0f : 0.0f;
         float max_pan_y = (draw_h > rh) ? (draw_h - rh) / 2.0f : 0.0f;
@@ -1219,7 +1242,14 @@ static void render_reader(SDL_Renderer *renderer, SDL_Texture *tex, int page_ind
             (rh - draw_h) / 2 + (int)*pan_y,
             draw_w, draw_h
         };
-        SDL_RenderCopy(renderer, tex, NULL, &dst);
+        if (g_page_rotated) {
+            // On dessine la texture non pivotée (dimensions inversées) autour
+            // du même centre, et SDL la tourne de 90° dans le sens horaire.
+            SDL_Rect raw = { dst.x + (draw_w - draw_h) / 2, dst.y + (draw_h - draw_w) / 2, draw_h, draw_w };
+            SDL_RenderCopyEx(renderer, tex, NULL, &raw, 90.0, NULL, SDL_FLIP_NONE);
+        } else {
+            SDL_RenderCopy(renderer, tex, NULL, &dst);
+        }
     } else {
         SDL_Color gray = { 150, 150, 160, 255 };
         draw_text(renderer, UI->reader_error_page, 40, rh / 2, gray);
@@ -1352,7 +1382,7 @@ static void apply_warm_filter(SDL_Renderer *renderer) {
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
 }
 
-#define SETTINGS_ITEM_COUNT 3
+#define SETTINGS_ITEM_COUNT 4
 
 static void render_settings(SDL_Renderer *renderer, const char *comics_dir, int selected) {
     SDL_SetRenderDrawColor(renderer, 20, 20, 28, 255);
@@ -1372,11 +1402,15 @@ static void render_settings(SDL_Renderer *renderer, const char *comics_dir, int 
 
         const char *label = (i == 0) ? UI->settings_dir_label
                           : (i == 1) ? UI->settings_filter_label
+                          : (i == 2) ? UI->settings_double_label
                           : UI->settings_controls_label;
         draw_text(renderer, label, 70, y, is_sel ? accent : white);
 
-        if (i == 2) {
+        if (i == 3) {
             draw_text(renderer, UI->settings_controls_hint, 70, y + 38, gray);
+        } else if (i == 2) {
+            draw_text(renderer, g_double_auto ? UI->settings_double_on : UI->settings_double_off,
+                       70, y + 38, g_double_auto ? accent : gray);
         } else if (i == 0) {
             char shown[200];
             truncate_to_width(comics_dir, SCREEN_W - 180, shown, sizeof(shown));
@@ -1613,6 +1647,7 @@ int main(int argc, char *argv[]) {
     }
 
     pins_load();
+    g_double_auto = config_load_double_pages();
     g_warm_level = config_load_warm_filter();
     if (g_warm_level < 0 || g_warm_level >= WARM_LEVELS) g_warm_level = 0;
 
@@ -2048,7 +2083,15 @@ int main(int argc, char *argv[]) {
                 }
             }
 
-            if (settings_sel == 2 && a && !prev_a) {
+            if (settings_sel == 2) {
+                bool toggle = (a && !prev_a) || (left && !prev_left) || (right && !prev_right);
+                if (toggle) {
+                    g_double_auto = !g_double_auto;
+                    config_save_double_pages(g_double_auto);
+                }
+            }
+
+            if (settings_sel == 3 && a && !prev_a) {
                 state = APP_STATE_CONTROLS;
             }
 
@@ -2086,6 +2129,14 @@ int main(int argc, char *argv[]) {
             // la console tournée.
             if (minus_btn && !prev_minus) {
                 rotated = !rotated;
+                g_view_portrait = rotated;
+                if (read_mode == READ_MODE_PAGE && page_tex) {
+                    int tw = 0, th = 0;
+                    SDL_QueryTexture(page_tex, NULL, NULL, &tw, &th);
+                    bool wide = (th > 0 && (float)tw > (float)th * 1.1f);
+                    g_page_rotated = wide && g_double_auto && g_view_portrait;
+                    if (wide) g_fit_pending = true;
+                }
                 if (read_mode == READ_MODE_STRIP) {
                     // Pas de rechargement : on remet simplement les pages déjà
                     // chargées à l'échelle de la nouvelle largeur.
@@ -2150,6 +2201,13 @@ int main(int argc, char *argv[]) {
 
             int render_w = rotated ? CANVAS_W : SCREEN_W;
             int render_h = rotated ? CANVAS_H : SCREEN_H;
+
+            // A : pivote la page courante de 90° (pour lire une double page en
+            // tournant la console) ; on ré-ajuste alors le zoom à la page entière.
+            if (a && !prev_a && !prompt_active && read_mode == READ_MODE_PAGE && page_tex) {
+                g_page_rotated = !g_page_rotated;
+                g_fit_pending = true;
+            }
 
             // Stick gauche : en rotation, l'axe X du stick pilote le
             // vertical (monter/descendre), et l'axe Y (inversé) pilote
@@ -2288,6 +2346,17 @@ int main(int argc, char *argv[]) {
         } else if (state == APP_STATE_CONTROLS) {
             render_controls(renderer);
         } else {
+            // Double page fraîchement affichée (ou pivotée) : zoom ajusté à la
+            // page entière, centrée.
+            if (g_fit_pending) {
+                g_fit_pending = false;
+                if (read_mode == READ_MODE_PAGE && page_tex) {
+                    zoom = min_zoom_for_texture(page_tex, rotated ? CANVAS_W : SCREEN_W,
+                                                rotated ? CANVAS_H : SCREEN_H);
+                    pan_x = 0.0f;
+                    pan_y = 0.0f;
+                }
+            }
             if (rotated && canvas_tex) {
                 SDL_SetRenderTarget(renderer, canvas_tex);
                 if (read_mode == READ_MODE_PAGE) {

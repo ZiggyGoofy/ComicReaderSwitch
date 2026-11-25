@@ -15,11 +15,13 @@
 typedef struct {
     char comics_dir[600];
     int warm_filter;
+    int double_pages; // 1 = pivote auto les doubles pages en portrait
 } Config;
 
 static void config_read(Config *c) {
     c->comics_dir[0] = '\0';
     c->warm_filter = 0;
+    c->double_pages = 1;
 
     FILE *f = fopen(CONFIG_PATH, "r");
     if (!f) return;
@@ -35,6 +37,8 @@ static void config_read(Config *c) {
             c->comics_dir[sizeof(c->comics_dir) - 1] = '\0';
         } else if (strncmp(line, "warm_filter=", 12) == 0) {
             c->warm_filter = atoi(line + 12);
+        } else if (strncmp(line, "double_pages=", 13) == 0) {
+            c->double_pages = atoi(line + 13) != 0;
         }
     }
     fclose(f);
@@ -54,6 +58,7 @@ static bool config_write(const Config *c) {
 
     if (c->comics_dir[0] != '\0') fprintf(f, "comics_dir=%s\n", c->comics_dir);
     fprintf(f, "warm_filter=%d\n", c->warm_filter);
+    fprintf(f, "double_pages=%d\n", c->double_pages);
     fclose(f);
     return true;
 }
@@ -85,5 +90,18 @@ bool config_save_warm_filter(int level) {
     Config c;
     config_read(&c);
     c.warm_filter = level;
+    return config_write(&c);
+}
+
+bool config_load_double_pages(void) {
+    Config c;
+    config_read(&c);
+    return c.double_pages != 0;
+}
+
+bool config_save_double_pages(bool enabled) {
+    Config c;
+    config_read(&c);
+    c.double_pages = enabled ? 1 : 0;
     return config_write(&c);
 }

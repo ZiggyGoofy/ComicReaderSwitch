@@ -14,3 +14,7 @@ bool config_save_comics_dir(const char *path);
 // Niveau du filtre chaud (0 = désactivé). 0 si rien n'est sauvegardé.
 int config_load_warm_filter(void);
 bool config_save_warm_filter(int level);
+
+// Rotation automatique des doubles pages en mode portrait (activée par défaut).
+bool config_load_double_pages(void);
+bool config_save_double_pages(bool enabled);
