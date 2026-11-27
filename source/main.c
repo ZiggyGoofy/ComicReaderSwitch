@@ -86,6 +86,16 @@ typedef enum {
 #define STRIP_AFTER 3
 #define STRIP_WINDOW (STRIP_BEFORE + 1 + STRIP_AFTER)
 #define STRIP_CENTER STRIP_BEFORE
+// Page décodée, découpée en tuiles si elle dépasse la taille maximale de
+// texture du GPU (voir pagetex_from_surface plus bas).
+#define PAGETEX_MAX_TILES 8
+typedef struct {
+    SDL_Texture *tiles[PAGETEX_MAX_TILES];
+    int tile_h[PAGETEX_MAX_TILES];
+    int n;
+    int w, h; // taille de l'image entière, en pixels
+} PageTex;
+
 typedef struct {
     int page_index;
     PageTex *tex;
@@ -970,13 +980,6 @@ static void render_folder_detail(SDL_Renderer *renderer, const FileBrowser *fb) 
 // maximale de texture du GPU (typiquement 16384 px). Les webtoons / pages
 // "longue bande" font souvent 20 000 à 35 000 px de haut : sans découpe, la
 // création de la texture échouait et la page restait vide.
-#define PAGETEX_MAX_TILES 8
-typedef struct {
-    SDL_Texture *tiles[PAGETEX_MAX_TILES];
-    int tile_h[PAGETEX_MAX_TILES];
-    int n;
-    int w, h; // taille de l'image entière, en pixels
-} PageTex;
 
 static void pagetex_destroy(PageTex *pt) {
     if (!pt) return;
