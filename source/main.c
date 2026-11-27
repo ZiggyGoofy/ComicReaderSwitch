@@ -88,7 +88,7 @@ typedef enum {
 #define STRIP_CENTER STRIP_BEFORE
 typedef struct {
     int page_index;
-    SDL_Texture *tex;
+    PageTex *tex;
     int draw_h;
 } StripSlot;
 
@@ -966,7 +966,98 @@ static void render_folder_detail(SDL_Renderer *renderer, const FileBrowser *fb) 
                DETAIL_MARGIN, SCREEN_H - 34, gray);
 }
 
-static SDL_Texture *decode_page_to_texture(SDL_Renderer *renderer, void *data, size_t size) {
+// Une page décodée, découpée en tuiles verticales si elle dépasse la taille
+// maximale de texture du GPU (typiquement 16384 px). Les webtoons / pages
+// "longue bande" font souvent 20 000 à 35 000 px de haut : sans découpe, la
+// création de la texture échouait et la page restait vide.
+#define PAGETEX_MAX_TILES 8
+typedef struct {
+    SDL_Texture *tiles[PAGETEX_MAX_TILES];
+    int tile_h[PAGETEX_MAX_TILES];
+    int n;
+    int w, h; // taille de l'image entière, en pixels
+} PageTex;
+
+static void pagetex_destroy(PageTex *pt) {
+    if (!pt) return;
+    for (int i = 0; i < pt->n; i++) {
+        if (pt->tiles[i]) SDL_DestroyTexture(pt->tiles[i]);
+    }
+    free(pt);
+}
+
+static int pagetex_tile_limit(SDL_Renderer *renderer) {
+    SDL_RendererInfo info;
+    int limit = 16384;
+    if (SDL_GetRendererInfo(renderer, &info) == 0 && info.max_texture_height > 0) {
+        limit = info.max_texture_height;
+    }
+    return limit > 16384 ? 16384 : limit;
+}
+
+static PageTex *pagetex_from_surface(SDL_Renderer *renderer, SDL_Surface *surf) {
+    PageTex *pt = calloc(1, sizeof(PageTex));
+    if (!pt) return NULL;
+    pt->w = surf->w;
+    pt->h = surf->h;
+
+    int tile_max = pagetex_tile_limit(renderer);
+    if (surf->h <= tile_max) {
+        pt->tiles[0] = SDL_CreateTextureFromSurface(renderer, surf);
+        if (!pt->tiles[0]) { free(pt); return NULL; }
+        pt->tile_h[0] = surf->h;
+        pt->n = 1;
+        return pt;
+    }
+
+    int y0 = 0;
+    while (y0 < surf->h) {
+        int th = SDL_min(tile_max, surf->h - y0);
+        SDL_Texture *tex = NULL;
+        if (pt->n < PAGETEX_MAX_TILES) {
+            // "Vue" sur une tranche de la surface, sans copier les pixels.
+            SDL_Surface *view = SDL_CreateRGBSurfaceWithFormatFrom(
+                (Uint8 *)surf->pixels + (size_t)y0 * (size_t)surf->pitch,
+                surf->w, th, surf->format->BitsPerPixel, surf->pitch, surf->format->format);
+            if (view) {
+                if (surf->format->palette) SDL_SetSurfacePalette(view, surf->format->palette);
+                tex = SDL_CreateTextureFromSurface(renderer, view);
+                SDL_FreeSurface(view);
+            }
+        }
+        if (!tex) {
+            printf("Création de la tuile %d échouée (page %dx%d): %s\n", pt->n, surf->w, surf->h, SDL_GetError());
+            pagetex_destroy(pt);
+            return NULL;
+        }
+        pt->tiles[pt->n] = tex;
+        pt->tile_h[pt->n] = th;
+        pt->n++;
+        y0 += th;
+    }
+    return pt;
+}
+
+// Dessine la page entière dans `dst` (rectangle de l'image complète), en
+// ignorant les tuiles hors de l'écran (hauteur visible : clip_h).
+static void pagetex_draw(SDL_Renderer *renderer, PageTex *pt, const SDL_Rect *dst, int clip_h) {
+    if (!pt) return;
+    if (pt->n == 1) {
+        SDL_RenderCopy(renderer, pt->tiles[0], NULL, dst);
+        return;
+    }
+    int y0 = 0;
+    for (int i = 0; i < pt->n; i++) {
+        int top = dst->y + (int)((long long)dst->h * y0 / pt->h);
+        int bottom = dst->y + (int)((long long)dst->h * (y0 + pt->tile_h[i]) / pt->h);
+        y0 += pt->tile_h[i];
+        if (bottom <= 0 || top >= clip_h) continue;
+        SDL_Rect d = { dst->x, top, dst->w, bottom - top };
+        SDL_RenderCopy(renderer, pt->tiles[i], NULL, &d);
+    }
+}
+
+static PageTex *decode_page_to_texture(SDL_Renderer *renderer, void *data, size_t size) {
     SDL_RWops *rw = SDL_RWFromMem(data, (int)size);
     if (!rw) {
         free(data);
@@ -981,14 +1072,14 @@ static SDL_Texture *decode_page_to_texture(SDL_Renderer *renderer, void *data, s
         return NULL;
     }
 
-    SDL_Texture *tex = SDL_CreateTextureFromSurface(renderer, surf);
+    PageTex *pt = pagetex_from_surface(renderer, surf);
     SDL_FreeSurface(surf);
-    return tex;
+    return pt;
 }
 
-static void load_current_page(SDL_Renderer *renderer, ComicArchive *ar, SDL_Texture **out_tex) {
+static void load_current_page(SDL_Renderer *renderer, ComicArchive *ar, PageTex **out_tex) {
     if (*out_tex) {
-        SDL_DestroyTexture(*out_tex);
+        pagetex_destroy(*out_tex);
         *out_tex = NULL;
     }
 
@@ -1003,10 +1094,9 @@ static void load_current_page(SDL_Renderer *renderer, ComicArchive *ar, SDL_Text
 
     g_page_rotated = false;
     if (*out_tex) {
-        int tw = 0, th = 0;
-        SDL_QueryTexture(*out_tex, NULL, NULL, &tw, &th);
+        int tw = (*out_tex)->w, th = (*out_tex)->h;
         bool wide = (th > 0 && (float)tw > (float)th * 1.1f);
-        g_page_rotated = wide && g_double_auto && g_view_portrait;
+        g_page_rotated = wide && g_double_auto && g_view_portrait && (*out_tex)->n == 1;
         g_fit_pending = wide; // double page : on la montre en entier d'emblée
     }
 }
@@ -1016,7 +1106,7 @@ static float g_strip_scroll = 0.0f;
 
 static void strip_clear_slot(int i) {
     if (g_strip[i].tex) {
-        SDL_DestroyTexture(g_strip[i].tex);
+        pagetex_destroy(g_strip[i].tex);
         g_strip[i].tex = NULL;
     }
     g_strip[i].page_index = -1;
@@ -1041,11 +1131,10 @@ static void strip_load_slot(SDL_Renderer *renderer, ComicArchive *ar, int slot_i
     size_t size = 0;
     if (!ar_extract_page(ar, page_index, &data, &size)) return;
 
-    SDL_Texture *tex = decode_page_to_texture(renderer, data, size);
+    PageTex *tex = decode_page_to_texture(renderer, data, size);
     if (!tex) return;
 
-    int tw, th;
-    SDL_QueryTexture(tex, NULL, NULL, &tw, &th);
+    int tw = tex->w, th = tex->h;
     int draw_h = (th > 0 && tw > 0) ? (int)((float)th * ((float)g_strip_render_w / (float)tw)) : SCREEN_H;
 
     g_strip[slot_i].page_index = page_index;
@@ -1066,8 +1155,7 @@ static void strip_rescale(int new_render_w) {
     float ratio = (float)new_render_w / (float)g_strip_render_w;
     for (int i = 0; i < STRIP_WINDOW; i++) {
         if (g_strip[i].page_index < 0 || !g_strip[i].tex) continue;
-        int tw, th;
-        SDL_QueryTexture(g_strip[i].tex, NULL, NULL, &tw, &th);
+        int tw = g_strip[i].tex->w, th = g_strip[i].tex->h;
         if (tw > 0 && th > 0) {
             g_strip[i].draw_h = (int)((float)th * ((float)new_render_w / (float)tw));
         }
@@ -1145,10 +1233,9 @@ static void strip_apply_scroll(SDL_Renderer *renderer, ComicArchive *ar, float d
     if (g_strip_scroll < 0.0f) g_strip_scroll = 0.0f;
 }
 
-static float min_zoom_for_texture(SDL_Texture *tex, int rw, int rh) {
+static float min_zoom_for_texture(PageTex *tex, int rw, int rh) {
     if (!tex) return ZOOM_MIN;
-    int tw, th;
-    SDL_QueryTexture(tex, NULL, NULL, &tw, &th);
+    int tw = tex->w, th = tex->h;
     if (tw <= 0 || th <= 0) return ZOOM_MIN;
     if (g_page_rotated) { int t = tw; tw = th; th = t; } // dimensions à l'écran
 
@@ -1210,15 +1297,14 @@ static void render_reader_bar(SDL_Renderer *renderer, int page_index, int page_c
     SDL_RenderFillRect(renderer, &thumb);
 }
 
-static void render_reader(SDL_Renderer *renderer, SDL_Texture *tex, int page_index,
+static void render_reader(SDL_Renderer *renderer, PageTex *tex, int page_index,
                            int page_count, float zoom, float *pan_x, float *pan_y, bool bar_visible,
                            int rw, int rh) {
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
 
     if (tex) {
-        int tex_w, tex_h;
-        SDL_QueryTexture(tex, NULL, NULL, &tex_w, &tex_h);
+        int tex_w = tex->w, tex_h = tex->h;
 
         // Dimensions de la page telle qu'elle apparaît à l'écran (échangées si
         // la page est pivotée de 90°).
@@ -1242,13 +1328,13 @@ static void render_reader(SDL_Renderer *renderer, SDL_Texture *tex, int page_ind
             (rh - draw_h) / 2 + (int)*pan_y,
             draw_w, draw_h
         };
-        if (g_page_rotated) {
+        if (g_page_rotated && tex->n == 1) {
             // On dessine la texture non pivotée (dimensions inversées) autour
             // du même centre, et SDL la tourne de 90° dans le sens horaire.
             SDL_Rect raw = { dst.x + (draw_w - draw_h) / 2, dst.y + (draw_h - draw_w) / 2, draw_h, draw_w };
-            SDL_RenderCopyEx(renderer, tex, NULL, &raw, 90.0, NULL, SDL_FLIP_NONE);
+            SDL_RenderCopyEx(renderer, tex->tiles[0], NULL, &raw, 90.0, NULL, SDL_FLIP_NONE);
         } else {
-            SDL_RenderCopy(renderer, tex, NULL, &dst);
+            pagetex_draw(renderer, tex, &dst, rh);
         }
     } else {
         SDL_Color gray = { 150, 150, 160, 255 };
@@ -1284,7 +1370,7 @@ static void render_reader_strip(SDL_Renderer *renderer, int page_count, bool bar
         int slot_draw_h = (int)((float)g_strip[i].draw_h * zoom);
         SDL_Rect dst = { x_pos, (int)y_cursor, draw_w, slot_draw_h };
         if (dst.y + dst.h > 0 && dst.y < rh) {
-            SDL_RenderCopy(renderer, g_strip[i].tex, NULL, &dst);
+            pagetex_draw(renderer, g_strip[i].tex, &dst, rh);
         }
         y_cursor += (float)slot_draw_h;
     }
@@ -1660,7 +1746,7 @@ int main(int argc, char *argv[]) {
 
     ComicArchive ar;
     memset(&ar, 0, sizeof(ar));
-    SDL_Texture *page_tex = NULL;
+    PageTex *page_tex = NULL;
 
     float zoom = ZOOM_MIN;
     float pan_x = 0.0f, pan_y = 0.0f;
@@ -2131,10 +2217,9 @@ int main(int argc, char *argv[]) {
                 rotated = !rotated;
                 g_view_portrait = rotated;
                 if (read_mode == READ_MODE_PAGE && page_tex) {
-                    int tw = 0, th = 0;
-                    SDL_QueryTexture(page_tex, NULL, NULL, &tw, &th);
+                    int tw = page_tex->w, th = page_tex->h;
                     bool wide = (th > 0 && (float)tw > (float)th * 1.1f);
-                    g_page_rotated = wide && g_double_auto && g_view_portrait;
+                    g_page_rotated = wide && g_double_auto && g_view_portrait && page_tex->n == 1;
                     if (wide) g_fit_pending = true;
                 }
                 if (read_mode == READ_MODE_STRIP) {
@@ -2153,7 +2238,7 @@ int main(int argc, char *argv[]) {
                     // Le chapitre terminé est marqué comme lu.
                     if (ar.page_count > 0) progress_save(ar.archive_path, ar.page_count - 1, ar.page_count);
                     end_prompt = false;
-                    if (page_tex) { SDL_DestroyTexture(page_tex); page_tex = NULL; }
+                    if (page_tex) { pagetex_destroy(page_tex); page_tex = NULL; }
                     strip_clear_all();
                     ar_close(&ar);
 
@@ -2204,7 +2289,7 @@ int main(int argc, char *argv[]) {
 
             // A : pivote la page courante de 90° (pour lire une double page en
             // tournant la console) ; on ré-ajuste alors le zoom à la page entière.
-            if (a && !prev_a && !prompt_active && read_mode == READ_MODE_PAGE && page_tex) {
+            if (a && !prev_a && !prompt_active && read_mode == READ_MODE_PAGE && page_tex && page_tex->n == 1) {
                 g_page_rotated = !g_page_rotated;
                 g_fit_pending = true;
             }
@@ -2300,7 +2385,7 @@ int main(int argc, char *argv[]) {
                 end_prompt = false;
                 save_current_progress(&ar);
                 if (page_tex) {
-                    SDL_DestroyTexture(page_tex);
+                    pagetex_destroy(page_tex);
                     page_tex = NULL;
                 }
                 strip_clear_all();
@@ -2393,7 +2478,7 @@ int main(int argc, char *argv[]) {
     }
 
     counts_save_if_needed(comics_dir, true);
-    if (page_tex) SDL_DestroyTexture(page_tex);
+    if (page_tex) pagetex_destroy(page_tex);
     if (canvas_tex) SDL_DestroyTexture(canvas_tex);
     strip_clear_all();
     clear_thumbnail_cache();
