@@ -61,6 +61,8 @@ typedef struct {
     const char *settings_double_label;
     const char *settings_double_on;
     const char *settings_double_off;
+    const char *settings_speed_label;
+    const char *settings_speed_fmt;   // niveau %d sur %d, multiplicateur
     const char *settings_controls_label;
     const char *settings_controls_hint;
     const char *controls_title;

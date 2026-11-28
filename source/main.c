@@ -28,6 +28,13 @@
 #define STRIP_ZOOM_MIN 0.3f
 #define ZOOM_SPEED_PER_FRAME 0.02f
 #define PAN_SPEED_PER_FRAME 14.0f
+
+// Vitesse du stick gauche (déplacement / défilement) : multiplicateurs réglables
+// dans les réglages ; l'indice 2 (x1.00) correspond à la vitesse d'origine.
+#define SCROLL_SPEED_LEVELS 6
+static const float k_scroll_speed_mult[SCROLL_SPEED_LEVELS] = { 0.5f, 0.75f, 1.0f, 1.5f, 2.0f, 3.0f };
+static int g_scroll_speed = 2;
+#define PAN_SPEED (PAN_SPEED_PER_FRAME * k_scroll_speed_mult[g_scroll_speed])
 #define STICK_DEADZONE 8000
 
 #define BAR_MARGIN 40
@@ -1471,7 +1478,7 @@ static void apply_warm_filter(SDL_Renderer *renderer) {
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
 }
 
-#define SETTINGS_ITEM_COUNT 4
+#define SETTINGS_ITEM_COUNT 5
 
 static void render_settings(SDL_Renderer *renderer, const char *comics_dir, int selected) {
     SDL_SetRenderDrawColor(renderer, 20, 20, 28, 255);
@@ -1484,19 +1491,30 @@ static void render_settings(SDL_Renderer *renderer, const char *comics_dir, int 
     draw_text_ex(renderer, g_font_title, UI->settings_title, 60, 40, white);
 
     for (int i = 0; i < SETTINGS_ITEM_COUNT; i++) {
-        int y = 140 + i * 110;
+        int y = 125 + i * 100;
         bool is_sel = (i == selected);
-        draw_rect(renderer, 40, y - 10, SCREEN_W - 80, 90, is_sel ? 50 : 32, is_sel ? 50 : 32, is_sel ? 75 : 44, 255);
-        if (is_sel) draw_rect(renderer, 40, y - 10, 5, 90, 255, 210, 90, 255);
+        draw_rect(renderer, 40, y - 10, SCREEN_W - 80, 86, is_sel ? 50 : 32, is_sel ? 50 : 32, is_sel ? 75 : 44, 255);
+        if (is_sel) draw_rect(renderer, 40, y - 10, 5, 86, 255, 210, 90, 255);
 
         const char *label = (i == 0) ? UI->settings_dir_label
                           : (i == 1) ? UI->settings_filter_label
                           : (i == 2) ? UI->settings_double_label
+                          : (i == 3) ? UI->settings_speed_label
                           : UI->settings_controls_label;
         draw_text(renderer, label, 70, y, is_sel ? accent : white);
 
-        if (i == 3) {
+        if (i == 4) {
             draw_text(renderer, UI->settings_controls_hint, 70, y + 38, gray);
+        } else if (i == 3) {
+            char value[64];
+            snprintf(value, sizeof(value), UI->settings_speed_fmt, g_scroll_speed + 1,
+                     SCROLL_SPEED_LEVELS, (double)k_scroll_speed_mult[g_scroll_speed]);
+            draw_text(renderer, value, 70, y + 38, gray);
+            for (int k = 0; k < SCROLL_SPEED_LEVELS; k++) {
+                int bx = SCREEN_W - 80 - (SCROLL_SPEED_LEVELS - k) * 40;
+                if (k <= g_scroll_speed) draw_rect(renderer, bx, y + 36, 30, 22, 255, 210, 90, 255);
+                else draw_rect(renderer, bx, y + 36, 30, 22, 70, 70, 85, 255);
+            }
         } else if (i == 2) {
             draw_text(renderer, g_double_auto ? UI->settings_double_on : UI->settings_double_off,
                        70, y + 38, g_double_auto ? accent : gray);
@@ -1737,6 +1755,8 @@ int main(int argc, char *argv[]) {
 
     pins_load();
     g_double_auto = config_load_double_pages();
+    g_scroll_speed = config_load_scroll_speed();
+    if (g_scroll_speed < 0 || g_scroll_speed >= SCROLL_SPEED_LEVELS) g_scroll_speed = 2;
     g_warm_level = config_load_warm_filter();
     if (g_warm_level < 0 || g_warm_level >= WARM_LEVELS) g_warm_level = 0;
 
@@ -2180,7 +2200,15 @@ int main(int argc, char *argv[]) {
                 }
             }
 
-            if (settings_sel == 3 && a && !prev_a) {
+            if (settings_sel == 3) {
+                bool changed = false;
+                if (left && !prev_left && g_scroll_speed > 0) { g_scroll_speed--; changed = true; }
+                if (right && !prev_right && g_scroll_speed < SCROLL_SPEED_LEVELS - 1) { g_scroll_speed++; changed = true; }
+                if (a && !prev_a) { g_scroll_speed = (g_scroll_speed + 1) % SCROLL_SPEED_LEVELS; changed = true; }
+                if (changed) config_save_scroll_speed(g_scroll_speed);
+            }
+
+            if (settings_sel == 4 && a && !prev_a) {
                 state = APP_STATE_CONTROLS;
             }
 
@@ -2314,10 +2342,10 @@ int main(int argc, char *argv[]) {
                 }
 
                 if (abs(effective_left_x) > STICK_DEADZONE) {
-                    pan_x += (effective_left_x / 32768.0f) * PAN_SPEED_PER_FRAME;
+                    pan_x += (effective_left_x / 32768.0f) * PAN_SPEED;
                 }
                 if (abs(effective_left_y) > STICK_DEADZONE) {
-                    pan_y -= (effective_left_y / 32768.0f) * PAN_SPEED_PER_FRAME;
+                    pan_y -= (effective_left_y / 32768.0f) * PAN_SPEED;
                 }
 
                 if (r3 && !prev_r3) {
@@ -2357,12 +2385,12 @@ int main(int argc, char *argv[]) {
                 }
 
                 if (abs(effective_left_y) > STICK_DEADZONE) {
-                    strip_apply_scroll(renderer, &ar, (effective_left_y / 32768.0f) * PAN_SPEED_PER_FRAME);
+                    strip_apply_scroll(renderer, &ar, (effective_left_y / 32768.0f) * PAN_SPEED);
                     save_current_progress(&ar);
                 }
 
                 if (zoom > ZOOM_MIN && abs(effective_left_x) > STICK_DEADZONE) {
-                    pan_x += (effective_left_x / 32768.0f) * PAN_SPEED_PER_FRAME;
+                    pan_x += (effective_left_x / 32768.0f) * PAN_SPEED;
                 }
 
                 if (r3 && !prev_r3) {

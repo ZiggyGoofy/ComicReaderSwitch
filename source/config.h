@@ -18,3 +18,7 @@ bool config_save_warm_filter(int level);
 // Rotation automatique des doubles pages en mode portrait (activée par défaut).
 bool config_load_double_pages(void);
 bool config_save_double_pages(bool enabled);
+
+// Vitesse de défilement au stick (niveau 0..5, 2 par défaut).
+int config_load_scroll_speed(void);
+bool config_save_scroll_speed(int level);

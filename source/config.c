@@ -15,6 +15,7 @@
 typedef struct {
     char comics_dir[600];
     int warm_filter;
+    int scroll_speed; // niveau de vitesse du joystick (0..5), 2 = normal
     int double_pages; // 1 = pivote auto les doubles pages en portrait
 } Config;
 
@@ -22,6 +23,7 @@ static void config_read(Config *c) {
     c->comics_dir[0] = '\0';
     c->warm_filter = 0;
     c->double_pages = 1;
+    c->scroll_speed = 2;
 
     FILE *f = fopen(CONFIG_PATH, "r");
     if (!f) return;
@@ -37,6 +39,8 @@ static void config_read(Config *c) {
             c->comics_dir[sizeof(c->comics_dir) - 1] = '\0';
         } else if (strncmp(line, "warm_filter=", 12) == 0) {
             c->warm_filter = atoi(line + 12);
+        } else if (strncmp(line, "scroll_speed=", 13) == 0) {
+            c->scroll_speed = atoi(line + 13);
         } else if (strncmp(line, "double_pages=", 13) == 0) {
             c->double_pages = atoi(line + 13) != 0;
         }
@@ -59,6 +63,7 @@ static bool config_write(const Config *c) {
     if (c->comics_dir[0] != '\0') fprintf(f, "comics_dir=%s\n", c->comics_dir);
     fprintf(f, "warm_filter=%d\n", c->warm_filter);
     fprintf(f, "double_pages=%d\n", c->double_pages);
+    fprintf(f, "scroll_speed=%d\n", c->scroll_speed);
     fclose(f);
     return true;
 }
@@ -103,5 +108,18 @@ bool config_save_double_pages(bool enabled) {
     Config c;
     config_read(&c);
     c.double_pages = enabled ? 1 : 0;
+    return config_write(&c);
+}
+
+int config_load_scroll_speed(void) {
+    Config c;
+    config_read(&c);
+    return c.scroll_speed;
+}
+
+bool config_save_scroll_speed(int level) {
+    Config c;
+    config_read(&c);
+    c.scroll_speed = level;
     return config_write(&c);
 }
