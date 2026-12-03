@@ -2132,6 +2132,12 @@ int main(int argc, char *argv[]) {
                 settings_sel = 0;
             }
 
+            // L / R : saute au premier / dernier chapitre de la liste d'une œuvre.
+            if (!at_root && fb.entry_count > 0) {
+                if (r && !prev_r) fb.selected = fb.entry_count - 1;
+                if (l && !prev_l) fb.selected = 0;
+            }
+
             // X : épingler / désépingler l'œuvre sélectionnée (bibliothèque).
             if (at_root && x_btn && !prev_x_btn && fb.entry_count > 0) {
                 char pinned_name[FB_MAX_NAME];

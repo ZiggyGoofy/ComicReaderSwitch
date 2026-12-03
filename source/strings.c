@@ -15,6 +15,7 @@ static const char *const k_controls_fr[] = {
     "#Liste des chapitres",
     "A : lire le chapitre",
     "X : marquer lu / non lu",
+    "L / R : premier / dernier chapitre",
     "Haut/Bas (maintenir) : défilement rapide",
     "B : retour à la bibliothèque",
     "\f",
@@ -47,6 +48,7 @@ static const char *const k_controls_en[] = {
     "#Chapter list",
     "A: read the chapter",
     "X: mark read / unread",
+    "L / R: first / last chapter",
     "Up/Down (hold): fast scroll",
     "B: back to library",
     "\f",
@@ -75,7 +77,7 @@ static const UIStrings k_strings_fr = {
     .parent_quit_footer = "B: dossier parent   +: quitter",
 
     .detail_empty_msg = "Ce dossier est vide.",
-    .detail_footer = "A: ouvrir   X: marquer lu/non lu   B: dossier parent   Haut/Bas: naviguer   +: quitter",
+    .detail_footer = "A: ouvrir   X: lu/non lu   L/R: premier/dernier   B: retour   +: quitter",
 
     .progress_done = "Lu",
     .progress_in_progress_fmt = "En cours (p. %d/%d)",
@@ -135,7 +137,7 @@ static const UIStrings k_strings_en = {
     .parent_quit_footer = "B: parent folder   +: quit",
 
     .detail_empty_msg = "This folder is empty.",
-    .detail_footer = "A: open   X: mark read/unread   B: parent folder   Up/Down: navigate   +: quit",
+    .detail_footer = "A: open   X: read/unread   L/R: first/last   B: back   +: quit",
 
     .progress_done = "Read",
     .progress_in_progress_fmt = "In progress (p. %d/%d)",
